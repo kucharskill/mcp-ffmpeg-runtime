@@ -17,7 +17,9 @@ export function resolveCliLaunch() {
       ([key]) => !/^npm_config_(package|call)$/i.test(key),
     ),
   );
-  const flags = env.FFMPEG_PREFER_LOCAL === "true" ? ["--prefer-local"] : [];
+  const flags = env.FFMPEG_PREFERRED_RUNTIME
+    ? ["--preferred-runtime", env.FFMPEG_PREFERRED_RUNTIME]
+    : [];
   return {
     command: useNpx ? "npx" : process.execPath,
     args: useNpx
@@ -27,7 +29,7 @@ export function resolveCliLaunch() {
           "--package=mcp-ffmpeg-runtime@latest",
           "--",
           "mcp-ffmpeg-runtime",
-          ...flags,
+          ...(process.platform === "win32" ? [] : flags),
         ]
       : [fileURLToPath(new URL("../cli.js", import.meta.url)), ...flags],
     cwd: process.cwd(),

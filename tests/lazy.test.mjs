@@ -33,7 +33,7 @@ test("imports, CLI help and MCP discovery never resolve or download runtime bina
       `${process.env.NODE_OPTIONS || ""} --import=${pathToFileURL(guard).href}`.trim(),
     FFMPEG_CACHE_DIR: join(directory, "runtime-cache"),
     FFMPEG_MCP_DISCOVERY_CACHE_TTL_MS: "0",
-    FFMPEG_PREFER_LOCAL: "false",
+    FFMPEG_PREFERRED_RUNTIME: "latest",
     FFMPEG_OFFLINE: "false",
   };
   try {

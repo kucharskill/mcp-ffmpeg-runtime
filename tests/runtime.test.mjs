@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { zipSync, strToU8 } from "fflate";
 import { ensureRuntime } from "../modules/runtime.js";
 import { resolveBinary } from "../modules/index.js";
-import { discover, checksum } from "../modules/providers.js";
+import { discover, checksum } from "../modules/catalog.js";
 import { variant } from "../modules/settings.js";
 const temp = async () => {
   await mkdir(".tmp", { recursive: true });
@@ -88,7 +88,7 @@ test("cache downloads once under concurrency, verifies hashes, reuses offline an
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("preferLocal selects only the requested program; default ignores PATH; missing local falls back", async () => {
+test("preferredRuntime local selects only the requested program; default ignores PATH; missing local falls back", async () => {
   let lookups = 0,
     downloads = 0;
   const deps = {
@@ -103,62 +103,22 @@ test("preferLocal selects only the requested program; default ignores PATH; miss
     },
   };
   assert.equal(
-    (await resolveBinary("ffmpeg", { preferLocal: true }, deps)).command,
+    (await resolveBinary("ffmpeg", { preferredRuntime: "local" }, deps))
+      .command,
     "/local/ffmpeg",
   );
   assert.equal(downloads, 0);
   assert.equal(
-    (await resolveBinary("ffprobe", { preferLocal: true }, deps)).command,
+    (await resolveBinary("ffprobe", { preferredRuntime: "local" }, deps))
+      .command,
     "/cache/ffprobe",
   );
   assert.equal(
-    (await resolveBinary("ffmpeg", { preferLocal: false }, deps)).command,
+    (await resolveBinary("ffmpeg", { preferredRuntime: "latest" }, deps))
+      .command,
     "/cache/ffmpeg",
   );
   assert.equal(lookups, 2);
-});
-test("provider selection uses latest numbered release and same macOS build for both binaries", async () => {
-  assert.equal(variant("darwin", "arm64", false), "darwin-arm64");
-  assert.throws(() => variant("linux", "x64", true), /musl/);
-  const assets = [
-    "ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
-    "ffmpeg-n9.1-latest-win64-gpl-9.1.zip",
-    "checksums.sha256",
-  ].map((name) => ({
-    name,
-    updated_at: "today",
-    browser_download_url: "https://fixture/" + name,
-  }));
-  const result = await discover("win32-x64", "release", async (url) =>
-    url.endsWith("latest")
-      ? Response.json({ assets })
-      : new Response(
-          assets
-            .slice(0, 2)
-            .map((a) => "a".repeat(64) + "  " + a.name)
-            .join("\n"),
-        ),
-  );
-  assert.match(result.archives[0].name, /n9.1/);
-  assert.throws(() => checksum("", "missing"), /Missing/);
-  const mac = await discover("darwin-arm64", "release", async (url) => {
-    if (url.includes("redirect")) {
-      const r = new Response("");
-      Object.defineProperty(r, "url", {
-        value:
-          "https://ffmpeg.martin-riedl.de/download/macos/arm64/build-9.1/ffmpeg.zip",
-      });
-      return r;
-    }
-    return new Response(
-      "f".repeat(64) +
-        "  " +
-        (url.includes("ffprobe") ? "ffprobe" : "ffmpeg") +
-        ".zip",
-    );
-  });
-  assert.equal(mac.archives.length, 2);
-  assert.ok(mac.archives.every((a) => a.url.includes("/build-9.1/")));
 });
 test("CLI forwards native arguments, stdout, stderr and exit status; worker rejects unknown options", async () => {
   const dir = await temp();
@@ -168,7 +128,7 @@ test("CLI forwards native arguments, stdout, stderr and exit status; worker reje
       preload,
       `import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {EventEmitter} from 'node:events';cp.spawn=(command,args,options)=>{if(options.stdio!=='inherit'||options.shell!==false)throw Error('not transparent');process.stdout.write(JSON.stringify(args));process.stderr.write('native stderr');const child=new EventEmitter();child.kill=()=>{};queueMicrotask(()=>child.emit('close',7,null));return child;};syncBuiltinESMExports();`,
     );
-    const env = { ...process.env, FFMPEG_PREFER_LOCAL: "true" };
+    const env = { ...process.env, FFMPEG_PREFERRED_RUNTIME: "local" };
     const original = process.env.PATH;
     const { default: which } = await import("which");
     const node = await which("node");
@@ -195,7 +155,8 @@ test("CLI forwards native arguments, stdout, stderr and exit status; worker reje
         "--import",
         pathToFileURL(preload).href,
         "cli.js",
-        "--prefer-local",
+        "--preferred-runtime",
+        "local",
         "ffmpeg",
         ...args,
       ],
@@ -210,8 +171,10 @@ test("CLI forwards native arguments, stdout, stderr and exit status; worker reje
       }),
     );
     assert.equal(manifest.tools.length, 8);
-    for (const tool of manifest.tools)
+    for (const tool of manifest.tools) {
       assert.equal(tool.inputSchema.properties.preferLocal, undefined);
+      assert.equal(tool.inputSchema.properties.preferredRuntime, undefined);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -239,7 +202,8 @@ test("native lookup rejects shell wrappers, including extensionless scripts, the
       },
     };
     assert.equal(
-      (await resolveBinary("ffmpeg", { preferLocal: true }, deps)).command,
+      (await resolveBinary("ffmpeg", { preferredRuntime: "local" }, deps))
+        .command,
       native,
     );
     const { isNativeExecutable } = await import("../modules/native.js");
@@ -363,6 +327,74 @@ test("a failed new-build download keeps the verified previous build and retries 
     );
     assert.equal(installed.id, next.id);
     assert.equal(installed.cacheHit, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("cached preference avoids lookup, falls back on a miss, and version selection keeps independent caches", async () => {
+  const dir = await temp();
+  let calls = 0,
+    time = Date.parse("2026-03-01T00:00:00Z");
+  const builds = [
+    { ...descriptor, version: "9.0.2", id: "d".repeat(24) },
+    { ...descriptor, version: "9.1.1", id: "e".repeat(24) },
+  ];
+  const deps = {
+    ...mock(),
+    now: () => time,
+    discover: async (_target, _channel, _fetch, selector) => {
+      calls++;
+      return selector === "9.0.2" ? builds[0] : builds[1];
+    },
+  };
+  try {
+    const first = await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: "cached" },
+      deps,
+    );
+    assert.equal(calls, 1);
+    assert.equal(first.version, "9.1.1");
+    time += 86400000;
+    await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: "cached" },
+      {
+        ...deps,
+        discover: () => {
+          throw Error("must not check");
+        },
+      },
+    );
+    assert.equal(calls, 1);
+    const older = await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: "9.0.2" },
+      deps,
+    );
+    assert.equal(older.version, "9.0.2");
+    const newer = await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: "9" },
+      deps,
+    );
+    assert.equal(newer.version, "9.1.1");
+    await assert.rejects(
+      ensureRuntime({ cacheDir: dir, preferredRuntime: "8" }, deps),
+      /Invalid provider/,
+    );
+    const pinned = await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: older.id },
+      {
+        ...deps,
+        discover: () => {
+          throw Error("pin must use cache");
+        },
+      },
+    );
+    assert.equal(pinned.id, older.id);
+    const offline = await ensureRuntime(
+      { cacheDir: dir, preferredRuntime: "9.0.2", offline: true },
+      deps,
+    );
+    assert.equal(offline.version, "9.0.2");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

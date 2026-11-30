@@ -24,7 +24,17 @@ const expected = [
   "package.json",
   "LICENSE",
   "README.md",
-  ...["modules/cli-process.js","modules/cli-protocol.js","modules/discovery-cache.js","modules/index.js","modules/native.js","modules/providers.js","modules/runtime.js","modules/settings.js","modules/tools.js"],
+  ...[
+    "modules/cli-process.js",
+    "modules/cli-protocol.js",
+    "modules/discovery-cache.js",
+    "modules/index.js",
+    "modules/native.js",
+    "modules/catalog.js",
+    "modules/runtime.js",
+    "modules/settings.js",
+    "modules/tools.js",
+  ],
 ].sort();
 const actual = packed.files.map((f) => f.path).sort();
 if (JSON.stringify(actual) !== JSON.stringify(expected))

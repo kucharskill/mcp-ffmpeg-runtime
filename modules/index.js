@@ -12,7 +12,7 @@ export async function resolveBinary(tool, options = {}, dependencies = {}) {
   if (!["ffmpeg", "ffprobe"].includes(tool))
     throw new Error("Expected ffmpeg or ffprobe.");
   const config = settings(options);
-  if (config.preferLocal) {
+  if (config.preferredRuntime === "local") {
     const found = await (dependencies.which || which)(tool, {
       nothrow: true,
       all: true,
@@ -93,3 +93,5 @@ export async function passthrough(tool, args, options = {}) {
     });
   });
 }
+
+export { getBuilds } from "./catalog.js";

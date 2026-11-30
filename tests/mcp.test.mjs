@@ -7,10 +7,10 @@ test("official MCP client discovers without downloading and delegates a native h
   const client = new Client({ name: "fixture", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [resolve("cli.js"), "--prefer-local", "mcp"],
+    args: [resolve("cli.js"), "--preferred-runtime", "local", "mcp"],
     env: {
       ...process.env,
-      FFMPEG_PREFER_LOCAL: "true",
+      FFMPEG_PREFERRED_RUNTIME: "local",
       FFMPEG_OFFLINE: "true",
     },
   });

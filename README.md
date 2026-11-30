@@ -7,7 +7,7 @@ media inspection, conversion, audio extraction, trimming, and screenshots.
 Requires Node.js 22.18+ and npm. Windows, macOS, and glibc Linux are supported on
 x64 and arm64. Linux archive extraction also requires `tar` with XZ support.
 Musl Linux and other architectures currently require a compatible local binary
-with `--prefer-local`.
+with `--preferred-runtime local`.
 
 ## Native CLI
 
@@ -23,16 +23,33 @@ to the underlying program. For native help use `ffmpeg -h` or `ffprobe -h`.
 Wrapper options go before the program name:
 
 ```sh
-npx -y --prefer-online mcp-ffmpeg-runtime@latest --prefer-local ffmpeg -version
+npx -y --prefer-online mcp-ffmpeg-runtime@latest --preferred-runtime local ffmpeg -version
 npx -y --prefer-online mcp-ffmpeg-runtime@latest --offline ffprobe -version
 npx -y --prefer-online mcp-ffmpeg-runtime@latest runtime info
 ```
 
-`--prefer-local` uses `which` to find the required program in PATH. Only native
+`--preferred-runtime local` uses `which` to find the required program in PATH. Only native
 PE, ELF, or Mach-O executables are accepted. Shell scripts, `.cmd`, `.bat`, `.sh`,
 and extensionless scripts are skipped, preventing recursion through wrapper
 scripts. If no native match exists, the normal download/cache path is used.
-Without this option, system programs are ignored.
+Other preferences ignore system programs.
+
+| Preference       | Behavior                                                                         |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `latest`         | Default: newest published build, checked at most daily                           |
+| `cached`         | Use a validated cached build without checking; use latest when none exists       |
+| `local`          | Prefer a native executable in PATH; use latest when none exists                  |
+| npm semver range | Highest available matching release, e.g. `9`, `9.1`, `9.1.1`, `^9.1.1`, `~9.1.1` |
+| Build ID         | Use that specific build; never substitute an unrelated build                     |
+
+Version preferences have independent cache pointers and can coexist. Failed
+updates may use an existing matching build, but never a version outside the
+requested range. If no compatible published or cached build exists, the operation
+fails. `--offline` remains a strict no-network option; `cached` may download on a miss.
+
+```sh
+npx -y --prefer-online mcp-ffmpeg-runtime@latest --preferred-runtime "9.1" ffmpeg -version
+```
 
 ## MCP
 
@@ -45,7 +62,8 @@ Without this option, system programs are ignored.
         "-y",
         "--prefer-online",
         "mcp-ffmpeg-runtime@latest",
-        "--prefer-local",
+        "--preferred-runtime",
+        "local",
         "mcp"
       ]
     }
@@ -53,7 +71,7 @@ Without this option, system programs are ignored.
 }
 ```
 
-Omit `--prefer-local` to always use downloaded builds. Preference is configured
+Omit the preference to use `latest`. Preference is configured
 once at server launch; individual tools do not expose it. The CLI and JavaScript
 API share the same executable resolver.
 
@@ -83,7 +101,7 @@ or interactive execution. Discovery never downloads or starts FFmpeg.
 ```js
 import { resolveBinary, runFfmpeg, probeMedia } from "mcp-ffmpeg-runtime";
 
-const options = { preferLocal: true };
+const options = { preferredRuntime: "local" };
 const { command } = await resolveBinary("ffmpeg", options);
 const metadata = await probeMedia("/recordings/input.mp4", options);
 await runFfmpeg(
@@ -92,18 +110,25 @@ await runFfmpeg(
 );
 ```
 
-`runFfprobe`, `ensureRuntime`, and `settings` are also exported. Runtime options are
-`cacheDir`, `channel`, `offline`, and `preferLocal`. Execution accepts `signal` and
+`runFfprobe`, `ensureRuntime`, `getBuilds`, and `settings` are also exported.
+`getBuilds({ platform, arch, channel })` returns a normalized catalog with release
+versions, immutable build IDs, archive URLs and checksum references. Selection
+resolves the selected archives to SHA-256 values before any download. Runtime options are
+`cacheDir`, `channel`, `offline`, and `preferredRuntime`. Execution accepts `signal` and
 `timeoutSeconds`. Nonzero execution throws an error with `exitCode`, `stdout`, and
 `stderr`. `ensureRuntime` explicitly installs or validates a downloaded pair;
 use `resolveBinary` to apply the local preference for a particular program.
 
 ## Builds and cache
 
-The default `release` channel checks the newest numbered release branch published
+One catalog module reads public paginated build histories. The default `release`
+channel selects the highest published release version
 by [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) on Windows/Linux and the
 latest release build on [Martin Riedl's server](https://ffmpeg.martin-riedl.de/)
-for macOS. Select `--channel snapshot` for development snapshots. "Latest" means
+for macOS. Two-component FFmpeg release labels such as `9.1` are normalized to
+`9.1.0` for npm semver matching. Builds can include provider commits after that
+release; use a build ID to select a specific provider build. History retention varies by provider.
+Select `--channel snapshot` for development snapshots. "Latest" means
 the newest build available from that provider for the selected platform/channel;
 a provider may lag upstream FFmpeg. Both binaries come from the same build.
 
@@ -131,17 +156,17 @@ the operation reports the provider/download error.
 The npm/npx cache holds this package; the runtime cache separately holds downloaded
 binaries. No install script downloads them. Use `--offline` to use an existing
 validated runtime without any release check. Offline mode fails clearly if no
-valid cached build is available. If `--prefer-local` finds a native binary, no
+valid cached build is available. If `--preferred-runtime local` finds a native binary, no
 provider request or binary download occurs.
 
-| Environment variable  | Default        | CLI equivalent                |
-| --------------------- | -------------- | ----------------------------- |
-| `FFMPEG_PREFER_LOCAL` | `false`        | `--prefer-local`              |
-| `FFMPEG_CACHE_DIR`    | Platform cache | `--cache-dir PATH`            |
-| `FFMPEG_CHANNEL`      | `release`      | `--channel release\|snapshot` |
-| `FFMPEG_OFFLINE`      | `false`        | `--offline`                   |
+| Environment variable       | Default        | CLI equivalent                |
+| -------------------------- | -------------- | ----------------------------- |
+| `FFMPEG_PREFERRED_RUNTIME` | `latest`       | `--preferred-runtime VALUE`   |
+| `FFMPEG_CACHE_DIR`         | Platform cache | `--cache-dir PATH`            |
+| `FFMPEG_CHANNEL`           | `release`      | `--channel release\|snapshot` |
+| `FFMPEG_OFFLINE`           | `false`        | `--offline`                   |
 
-Boolean variables accept `true` or `false`. JavaScript options override environment
+`FFMPEG_OFFLINE` accepts `true` or `false`. JavaScript options override environment
 settings; CLI wrapper flags override the corresponding environment values.
 
 ## License

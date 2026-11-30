@@ -32,7 +32,7 @@ const transcode = async (input, extra, options) =>
 export const tools = {
   runtime_info: {
     description:
-      "Resolve FFmpeg and FFprobe and report executable paths and versions. Download latest available builds unless --prefer-local or offline was configured at server launch.",
+      "Resolve FFmpeg and FFprobe and report executable paths and versions. Download latest available builds unless --preferred-runtime local or offline was configured at server launch.",
     schema: z.strictObject({}),
     execute: async (_, options) => {
       const result = {};
@@ -48,6 +48,8 @@ export const tools = {
           version: value.stdout.split(/\r?\n/)[0],
           ...(resolved.runtime && {
             build: resolved.runtime.build,
+            buildId: resolved.runtime.id,
+            releaseVersion: resolved.runtime.version ?? null,
             provider: resolved.runtime.provider,
           }),
         };

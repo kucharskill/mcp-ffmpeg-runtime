@@ -10,8 +10,11 @@ try {
     )
   ) {
     const flag = argv.shift();
-    if (flag === "--prefer-local") process.env.FFMPEG_PREFER_LOCAL = "true";
-    else if (flag === "--offline") process.env.FFMPEG_OFFLINE = "true";
+    if (flag === "--preferred-runtime") {
+      const value = argv.shift();
+      if (!value) throw new Error("Missing preferred runtime.");
+      process.env.FFMPEG_PREFERRED_RUNTIME = value;
+    } else if (flag === "--offline") process.env.FFMPEG_OFFLINE = "true";
     else if (flag === "--cache-dir" || flag === "--channel") {
       const value = argv.shift();
       if (!value) throw new Error("Missing value for " + flag);
@@ -51,15 +54,15 @@ Commands:
   mcp                Start the MCP server over stdio (also the default)
 
 Wrapper options (before the command):
-  --prefer-local     Use which to find the required program in PATH; download only if missing
+  --preferred-runtime VALUE  latest (default), cached, local, npm semver range, or build ID
   --offline          Use existing cache without checking or downloading builds
   --cache-dir PATH   Override the platform cache directory
   --channel CHANNEL  release (default) or snapshot
   --version          Print package version
   --help             Show wrapper help; use ffmpeg -h or ffprobe -h for native help
 
-Environment: FFMPEG_PREFER_LOCAL, FFMPEG_OFFLINE (true/false), FFMPEG_CACHE_DIR, FFMPEG_CHANNEL.
-Without --prefer-local, PATH is ignored. CLI native arguments are never parsed by the wrapper.`);
+Environment: FFMPEG_PREFERRED_RUNTIME, FFMPEG_OFFLINE (true/false), FFMPEG_CACHE_DIR, FFMPEG_CHANNEL.
+Only preferred runtime local searches PATH. CLI native arguments are never parsed by the wrapper.`);
   else if (!command || command === "mcp") {
     if (argv.length) throw new Error("Unexpected MCP arguments.");
     await import("./mcp.js");

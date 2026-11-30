@@ -1,3 +1,4 @@
+import semver from "semver";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
   mkdir,
@@ -18,7 +19,7 @@ import { promisify } from "node:util";
 import yauzl from "yauzl";
 import lockfile from "proper-lockfile";
 import { settings, variant } from "./settings.js";
-import { discover } from "./providers.js";
+import { discover, buildVersion } from "./catalog.js";
 const execute = promisify(execFile);
 const hashFile = async (file) => {
   const hash = createHash("sha256");
@@ -222,16 +223,70 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
     retries: { retries: 240, minTimeout: 250, maxTimeout: 1000 },
   });
   try {
-    const pointer = join(root, config.channel + ".json");
+    const preference = config.preferredRuntime;
+    const selector = ["latest", "cached", "local"].includes(preference)
+      ? "latest"
+      : preference;
+    const matchesPreference = (descriptor) =>
+      selector === "latest" ||
+      descriptor.id === selector ||
+      (semver.validRange(selector) &&
+        buildVersion(descriptor) &&
+        semver.satisfies(buildVersion(descriptor), selector));
+    const pointer = join(
+      root,
+      (selector === "latest"
+        ? config.channel
+        : createHash("sha256").update(selector).digest("hex").slice(0, 16) +
+          "-" +
+          config.channel) + ".json",
+    );
     let previous;
     try {
       previous = JSON.parse(await readFile(pointer, "utf8"));
     } catch {
       /* Missing or damaged pointer requires an online lookup. */
     }
-    const previousCached = matchesDescriptor(previous, target, config.channel)
-      ? await valid(join(root, previous.id), previous)
-      : null;
+    let previousCached =
+      matchesDescriptor(previous, target, config.channel) &&
+      matchesPreference(previous)
+        ? await valid(join(root, previous.id), previous)
+        : null;
+    const hadPointer = !!previousCached;
+    if (!previousCached && (preference === "cached" || selector !== "latest")) {
+      const entries = await readdir(root, { withFileTypes: true });
+      const candidates = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{24}$/.test(entry.name))
+          continue;
+        try {
+          const candidate = JSON.parse(
+            await readFile(join(root, entry.name, "manifest.json"), "utf8"),
+          );
+          if (
+            matchesDescriptor(candidate, target, config.channel) &&
+            matchesPreference(candidate)
+          )
+            candidates.push(candidate);
+        } catch {}
+      }
+      candidates.sort(
+        (a, b) =>
+          (selector !== "latest" && buildVersion(a) && buildVersion(b)
+            ? semver.rcompare(buildVersion(a), buildVersion(b))
+            : 0) || (b.installedAt || "").localeCompare(a.installedAt || ""),
+      );
+      for (const candidate of candidates) {
+        const hit = await valid(join(root, candidate.id), candidate);
+        if (hit) {
+          previous = candidate;
+          previousCached = hit;
+          break;
+        }
+      }
+    }
+    if (previousCached && (preference === "cached" || previous.id === selector))
+      return cachedResult(previousCached, previous);
     if (config.offline) {
       if (!previous) throw new Error("No cached runtime is available offline.");
       if (!previousCached)
@@ -240,15 +295,20 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
     }
     const checked = Date.parse(previous?.lastCheckAt ?? previous?.checkedAt);
     const age = now() - checked;
-    if (previousCached && age >= 0 && age < updateIntervalMs)
+    if (previousCached && hadPointer && age >= 0 && age < updateIntervalMs)
       return cachedResult(previousCached, previous);
     try {
       const discovered = await (dependencies.discover || discover)(
         target,
         config.channel,
         dependencies.fetcher,
+        selector,
+        { cacheDir: config.cacheDir },
       );
-      if (!matchesDescriptor(discovered, target, config.channel))
+      if (
+        !matchesDescriptor(discovered, target, config.channel) ||
+        !matchesPreference(discovered)
+      )
         throw new Error("Invalid provider build descriptor.");
       const checkedAt = new Date(now()).toISOString();
       const descriptor = { ...discovered, checkedAt, lastCheckAt: checkedAt };
