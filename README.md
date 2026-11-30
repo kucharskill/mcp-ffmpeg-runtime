@@ -1,0 +1,144 @@
+# FFmpeg Runtime
+
+Run current FFmpeg and FFprobe builds without installing them globally. Use native
+commands from a terminal, call the JavaScript API, or connect an MCP client for
+media inspection, conversion, audio extraction, trimming, and screenshots.
+
+Requires Node.js 22.18+ and npm. Windows, macOS, and glibc Linux are supported on
+x64 and arm64. Linux archive extraction also requires `tar` with XZ support.
+Musl Linux and other architectures currently require a compatible local binary
+with `--prefer-local`.
+
+## Native CLI
+
+```sh
+npx -y --prefer-online mcp-ffmpeg-runtime@latest ffmpeg -i input.mp4 output.webm
+npx -y --prefer-online mcp-ffmpeg-runtime@latest ffprobe -v error -show_streams -of json input.mp4
+```
+
+Everything after `ffmpeg` or `ffprobe` is passed as a native argument array without
+a shell. Standard input, standard output, standard error, and exit status belong
+to the underlying program. For native help use `ffmpeg -h` or `ffprobe -h`.
+
+Wrapper options go before the program name:
+
+```sh
+npx -y --prefer-online mcp-ffmpeg-runtime@latest --prefer-local ffmpeg -version
+npx -y --prefer-online mcp-ffmpeg-runtime@latest --offline ffprobe -version
+npx -y --prefer-online mcp-ffmpeg-runtime@latest runtime info
+```
+
+`--prefer-local` uses `which` to find the required program in PATH. Only native
+PE, ELF, or Mach-O executables are accepted. Shell scripts, `.cmd`, `.bat`, `.sh`,
+and extensionless scripts are skipped, preventing recursion through wrapper
+scripts. If no native match exists, the normal download/cache path is used.
+Without this option, system programs are ignored.
+
+## MCP
+
+```json
+{
+  "mcpServers": {
+    "ffmpeg-runtime": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "--prefer-online",
+        "mcp-ffmpeg-runtime@latest",
+        "--prefer-local",
+        "mcp"
+      ]
+    }
+  }
+}
+```
+
+Omit `--prefer-local` to always use downloaded builds. Preference is configured
+once at server launch; individual tools do not expose it. The CLI and JavaScript
+API share the same executable resolver.
+
+| Tool            | Purpose                                                       |
+| --------------- | ------------------------------------------------------------- |
+| `runtime_info`  | Executable paths, sources, build identifiers, and versions    |
+| `ffmpeg`        | Any native FFmpeg argument array, including codec/filter help |
+| `ffprobe`       | Any native FFprobe argument array                             |
+| `probe_media`   | Local file metadata as structured JSON                        |
+| `extract_audio` | First audio stream; copy by default, or select an encoder     |
+| `convert_media` | Output container and optional audio/video codecs              |
+| `trim_media`    | Start and duration, with optional stream copying              |
+| `extract_frame` | One screenshot, optionally limiting its height                |
+
+Common operations require explicit output paths and preserve existing files unless
+`overwrite` is true. Native `ffmpeg` arguments retain their normal overwrite and
+network behavior. Stream-copy trimming may align to video keyframes. Copying audio
+requires an output container compatible with the source codec.
+
+Generic MCP tools capture textual stdout/stderr, with a 16 MiB limit per stream.
+Write binary or large output to files. Their default execution timeout is 3600
+seconds and can be overridden with `timeoutSeconds`. Use the native CLI for pipes
+or interactive execution. Discovery never downloads or starts FFmpeg.
+
+## JavaScript
+
+```js
+import { resolveBinary, runFfmpeg, probeMedia } from "mcp-ffmpeg-runtime";
+
+const options = { preferLocal: true };
+const { command } = await resolveBinary("ffmpeg", options);
+const metadata = await probeMedia("/recordings/input.mp4", options);
+await runFfmpeg(
+  ["-nostdin", "-i", "/recordings/input.mp4", "/output/audio.mp3"],
+  options,
+);
+```
+
+`runFfprobe`, `ensureRuntime`, and `settings` are also exported. Runtime options are
+`cacheDir`, `channel`, `offline`, and `preferLocal`. Execution accepts `signal` and
+`timeoutSeconds`. Nonzero execution throws an error with `exitCode`, `stdout`, and
+`stderr`. `ensureRuntime` explicitly installs or validates a downloaded pair;
+use `resolveBinary` to apply the local preference for a particular program.
+
+## Builds and cache
+
+The default `release` channel checks the newest numbered release branch published
+by [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) on Windows/Linux and the
+latest release build on [Martin Riedl's server](https://ffmpeg.martin-riedl.de/)
+for macOS. Select `--channel snapshot` for development snapshots. "Latest" means
+the newest build available from that provider for the selected platform/channel;
+a provider may lag upstream FFmpeg. Both binaries come from the same build.
+
+Metadata is checked online when resolving downloaded binaries. Unchanged builds
+reuse their cached files after integrity verification. New archives are checked
+against provider SHA-256 checksums and installed atomically under a lock. Existing
+build directories remain available to running processes. Updates do not require a
+new npm release of this wrapper.
+
+`env-paths('ffmpeg-runtime')` supplies the platform cache directory:
+
+- Windows: `%LOCALAPPDATA%/ffmpeg-runtime-nodejs/Cache`
+- macOS: `~/Library/Caches/ffmpeg-runtime-nodejs`
+- Linux: `$XDG_CACHE_HOME/ffmpeg-runtime-nodejs` or `~/.cache/ffmpeg-runtime-nodejs`
+
+The npm/npx cache holds this package; the runtime cache separately holds downloaded
+binaries. No install script downloads them. Use `--offline` to use an existing
+validated runtime without any release check. Offline mode fails clearly if no
+valid cached build is available. If `--prefer-local` finds a native binary, no
+provider request or binary download occurs.
+
+| Environment variable  | Default        | CLI equivalent                |
+| --------------------- | -------------- | ----------------------------- |
+| `FFMPEG_PREFER_LOCAL` | `false`        | `--prefer-local`              |
+| `FFMPEG_CACHE_DIR`    | Platform cache | `--cache-dir PATH`            |
+| `FFMPEG_CHANNEL`      | `release`      | `--channel release\|snapshot` |
+| `FFMPEG_OFFLINE`      | `false`        | `--offline`                   |
+
+Boolean variables accept `true` or `false`. JavaScript options override environment
+settings; CLI wrapper flags override the corresponding environment values.
+
+## License
+
+This wrapper is MIT licensed. Downloaded FFmpeg/FFprobe builds have their own
+licenses, including GPL components. They are fetched from the providers and are
+not included in this npm package. Consult the corresponding provider's build
+information, source, and license terms when distributing binaries or outputs.
+This project is independent of FFmpeg and the build providers.

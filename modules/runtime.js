@@ -1,0 +1,275 @@
+import { createReadStream, createWriteStream } from "node:fs";
+import {
+  mkdir,
+  writeFile,
+  readFile,
+  lstat,
+  chmod,
+  rename,
+  rm,
+  readdir,
+} from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { join, basename, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { Transform, Readable } from "node:stream";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import yauzl from "yauzl";
+import lockfile from "proper-lockfile";
+import { settings, variant } from "./settings.js";
+import { discover } from "./providers.js";
+const execute = promisify(execFile);
+const hashFile = async (file) => {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+};
+export async function download(archive, file, fetcher = fetch) {
+  const response = await fetcher(archive.url, {
+    signal: AbortSignal.timeout(600000),
+  });
+  if (!response.ok || !response.body)
+    throw new Error(`Binary download failed (${response.status}).`);
+  let size = 0;
+  const hash = createHash("sha256");
+  await pipeline(
+    Readable.fromWeb(response.body),
+    new Transform({
+      transform(chunk, _, done) {
+        size += chunk.length;
+        if (size > 1024 ** 3) return done(new Error("Archive exceeds 1 GiB."));
+        hash.update(chunk);
+        done(null, chunk);
+      },
+    }),
+    createWriteStream(file, { flags: "wx", mode: 0o600 }),
+  );
+  if (hash.digest("hex") !== archive.sha256)
+    throw new Error("Downloaded archive SHA-256 mismatch.");
+}
+function safeName(name) {
+  if (
+    name.includes("\\") ||
+    name.startsWith("/") ||
+    name.split("/").some((part) => part === "..") ||
+    /^[a-z]:/i.test(name)
+  )
+    throw new Error("Unsafe archive entry.");
+  return name;
+}
+export async function extract(archive, directory, target) {
+  const names = ["ffmpeg", "ffprobe"].map(
+    (n) => n + (target.startsWith("win32") ? ".exe" : ""),
+  );
+  if (archive.endsWith(".zip")) {
+    await new Promise((done, reject) =>
+      yauzl.open(archive, { lazyEntries: true }, (error, zip) => {
+        if (error) return reject(error);
+        let stopped = false;
+        const fail = (e) => {
+          if (!stopped) {
+            stopped = true;
+            zip.close();
+            reject(e);
+          }
+        };
+        zip.on("error", fail);
+        zip.on("end", done);
+        zip.on("entry", (entry) => {
+          try {
+            safeName(entry.fileName);
+            if (!names.includes(basename(entry.fileName))) {
+              zip.readEntry();
+              return;
+            }
+            if (
+              ((entry.externalFileAttributes >>> 16) & 0xf000) === 0xa000 ||
+              entry.uncompressedSize > 1024 ** 3
+            )
+              throw new Error("Invalid binary archive entry.");
+            zip.openReadStream(entry, (err, stream) => {
+              if (err) return fail(err);
+              pipeline(
+                stream,
+                createWriteStream(join(directory, basename(entry.fileName)), {
+                  flags: "wx",
+                  mode: 0o700,
+                }),
+              ).then(() => zip.readEntry(), fail);
+            });
+          } catch (e) {
+            fail(e);
+          }
+        });
+        zip.readEntry();
+      }),
+    );
+  } else {
+    const { stdout } = await execute("tar", ["-tf", archive], {
+      maxBuffer: 4 * 1024 ** 2,
+      windowsHide: true,
+    });
+    const entries = stdout
+      .trim()
+      .split(/\r?\n/)
+      .map(safeName)
+      .filter((n) => names.includes(basename(n)));
+    if (entries.length !== 2)
+      throw new Error("Archive must contain exactly two runtime binaries.");
+    const unpack = join(directory, "unpack");
+    await mkdir(unpack);
+    await execute(
+      "tar",
+      [
+        "-xf",
+        archive,
+        "-C",
+        unpack,
+        "--no-same-owner",
+        "--no-same-permissions",
+        "--",
+        ...entries,
+      ],
+      { windowsHide: true },
+    );
+    for (const entry of entries) {
+      const file = join(unpack, entry);
+      if (!(await lstat(file)).isFile())
+        throw new Error("Runtime archive contains a non-file binary.");
+      await rename(file, join(directory, basename(entry)));
+    }
+    await rm(unpack, { recursive: true, force: true });
+  }
+}
+async function valid(directory, expected) {
+  try {
+    const manifest = JSON.parse(
+      await readFile(join(directory, "manifest.json"), "utf8"),
+    );
+    if (
+      manifest.schema !== 1 ||
+      manifest.id !== expected.id ||
+      manifest.target !== expected.target
+    )
+      return null;
+    for (const tool of ["ffmpeg", "ffprobe"]) {
+      const file = join(
+        directory,
+        tool + (expected.target.startsWith("win32") ? ".exe" : ""),
+      );
+      const stat = await lstat(file);
+      if (
+        !stat.isFile() ||
+        stat.size !== manifest.files[tool].size ||
+        (await hashFile(file)) !== manifest.files[tool].sha256
+      )
+        return null;
+    }
+    return {
+      ...manifest,
+      ffmpegPath: join(
+        directory,
+        "ffmpeg" + (expected.target.startsWith("win32") ? ".exe" : ""),
+      ),
+      ffprobePath: join(
+        directory,
+        "ffprobe" + (expected.target.startsWith("win32") ? ".exe" : ""),
+      ),
+    };
+  } catch {
+    return null;
+  }
+}
+export async function ensureRuntime(options = {}, dependencies = {}) {
+  const config = settings(options),
+    target = dependencies.target || variant();
+  const root = resolve(config.cacheDir, target);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const release = await lockfile.lock(root, {
+    realpath: false,
+    stale: 120000,
+    retries: { retries: 240, minTimeout: 250, maxTimeout: 1000 },
+  });
+  try {
+    const pointer = join(root, config.channel + ".json");
+    let descriptor;
+    if (config.offline) {
+      try {
+        descriptor = JSON.parse(await readFile(pointer, "utf8"));
+      } catch {
+        throw new Error("No cached runtime is available offline.");
+      }
+    } else
+      descriptor = await (dependencies.discover || discover)(
+        target,
+        config.channel,
+        dependencies.fetcher,
+      );
+    if (
+      !descriptor ||
+      !/^[a-f0-9]{24}$/.test(descriptor.id) ||
+      descriptor.target !== target ||
+      descriptor.channel !== config.channel
+    )
+      throw new Error("Invalid cached build descriptor.");
+    const directory = join(root, descriptor.id);
+    const cached = await valid(directory, descriptor);
+    if (cached) {
+      if (!config.offline) {
+        const temporary = pointer + "." + randomUUID();
+        await writeFile(temporary, JSON.stringify(descriptor));
+        await rename(temporary, pointer);
+      }
+      return { ...cached, cacheHit: true };
+    }
+    if (config.offline)
+      throw new Error("Cached runtime is missing or damaged; rerun online.");
+    const stage = join(root, ".download-" + randomUUID());
+    await mkdir(stage, { mode: 0o700 });
+    try {
+      for (const [index, archive] of descriptor.archives.entries()) {
+        const file = join(
+          stage,
+          `archive-${index}.` +
+            (archive.name.endsWith(".zip") ? "zip" : "tar.xz"),
+        );
+        await download(archive, file, dependencies.fetcher);
+        await extract(file, stage, target);
+        await rm(file);
+      }
+      const files = {};
+      for (const tool of ["ffmpeg", "ffprobe"]) {
+        const file = join(
+          stage,
+          tool + (target.startsWith("win32") ? ".exe" : ""),
+        );
+        await chmod(file, 0o700);
+        files[tool] = {
+          size: (await lstat(file)).size,
+          sha256: await hashFile(file),
+        };
+      }
+      const manifest = {
+        schema: 1,
+        ...descriptor,
+        installedAt: new Date().toISOString(),
+        files,
+      };
+      await writeFile(
+        join(stage, "manifest.json"),
+        JSON.stringify(manifest, null, 2),
+      );
+      await rm(directory, { recursive: true, force: true });
+      await rename(stage, directory);
+      const temporary = pointer + "." + randomUUID();
+      await writeFile(temporary, JSON.stringify(descriptor));
+      await rename(temporary, pointer);
+      return { ...(await valid(directory, descriptor)), cacheHit: false };
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  } finally {
+    await release();
+  }
+}

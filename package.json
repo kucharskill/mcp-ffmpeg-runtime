@@ -1,0 +1,50 @@
+{
+  "name": "mcp-ffmpeg-runtime",
+  "version": "0.1.0",
+  "description": "Current cached FFmpeg and FFprobe builds with a CLI, JavaScript API, and MCP server.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "mcp-ffmpeg-runtime": "cli.js"
+  },
+  "exports": "./modules/index.js",
+  "files": [
+    "cli.js",
+    "mcp.js",
+    "modules/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kucharskill/mcp-ffmpeg-runtime.git"
+  },
+  "homepage": "https://github.com/kucharskill/mcp-ffmpeg-runtime#readme",
+  "bugs": {
+    "url": "https://github.com/kucharskill/mcp-ffmpeg-runtime/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "release:prepare": "npm run check && node scripts/prepare-release.mjs",
+    "release:auto": "node scripts/automatic-release.mjs",
+    "release:publish": "node scripts/publish-release.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "env-paths": "^4.0.0",
+    "proper-lockfile": "^4.1.2",
+    "which": "^7.0.0",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "fflate": "^0.8.3"
+  }
+}
