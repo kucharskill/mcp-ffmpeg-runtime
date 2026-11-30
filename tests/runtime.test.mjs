@@ -79,7 +79,7 @@ test("cache downloads once under concurrency, verifies hashes, reuses offline an
     };
     await assert.rejects(
       ensureRuntime(
-        { cacheDir: dir },
+        { cacheDir: join(dir, "missing-cache") },
         { ...deps, discover: async () => wrong },
       ),
       /SHA-256/,
@@ -249,6 +249,120 @@ test("native lookup rejects shell wrappers, including extensionless scripts, the
       await copyFile(native, file);
       assert.equal(await isNativeExecutable(file), false);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("update checks are shared for 24 hours, survive processes and fall back safely on provider errors", async () => {
+  const dir = await temp();
+  const day = 86400000;
+  let time = Date.parse("2026-01-01T00:00:00Z"),
+    checks = 0,
+    downloads = 0,
+    unavailable = false;
+  const deps = {
+    ...mock(),
+    now: () => time,
+    discover: async () => {
+      checks++;
+      if (unavailable) throw new Error("Download metadata failed (403)");
+      return descriptor;
+    },
+    fetcher: async () => {
+      downloads++;
+      return new Response(data);
+    },
+  };
+  try {
+    const first = await ensureRuntime({ cacheDir: dir }, deps);
+    assert.equal(checks, 1);
+    assert.equal(downloads, 1);
+    const initial = first.lastCheckAt;
+    time += day - 1;
+    const script = `import{ensureRuntime}from ${JSON.stringify(pathToFileURL(resolve("modules/runtime.js")).href)};const result=await ensureRuntime({cacheDir:${JSON.stringify(dir)}},{target:'win32-x64',now:()=>${time},discover:()=>{throw Error('must not contact provider');}});console.log(JSON.stringify(result));`;
+    const second = JSON.parse(
+      execFileSync(process.execPath, ["--input-type=module"], {
+        input: script,
+        encoding: "utf8",
+      }),
+    );
+    assert.equal(second.cacheHit, true);
+    assert.equal(second.lastCheckAt, initial);
+    time++;
+    await Promise.all([
+      ensureRuntime({ cacheDir: dir }, deps),
+      ensureRuntime({ cacheDir: dir }, deps),
+    ]);
+    assert.equal(checks, 2);
+    assert.equal(downloads, 1);
+    time += day;
+    unavailable = true;
+    const fallback = await ensureRuntime({ cacheDir: dir }, deps);
+    assert.equal(fallback.id, descriptor.id);
+    assert.match(fallback.updateCheckError, /403/);
+    assert.equal(checks, 3);
+    assert.equal(fallback.checkedAt, new Date(time - day).toISOString());
+    time += 1000;
+    const hit = await ensureRuntime({ cacheDir: dir }, deps);
+    assert.equal(checks, 3);
+    assert.equal(hit.lastCheckAt, fallback.lastCheckAt);
+    await ensureRuntime({ cacheDir: dir, offline: true }, deps);
+    assert.equal(checks, 3);
+    await rm(hit.ffprobePath);
+    await assert.rejects(ensureRuntime({ cacheDir: dir }, deps), /403/);
+    assert.equal(checks, 4);
+    unavailable = false;
+    await ensureRuntime({ cacheDir: dir }, deps);
+    assert.equal(downloads, 2);
+    const pointer = join(dir, "win32-x64", "release.json");
+    const legacy = { ...descriptor };
+    await writeFile(pointer, JSON.stringify(legacy));
+    await ensureRuntime({ cacheDir: dir }, deps);
+    assert.equal(checks, 6);
+    assert.equal(downloads, 2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed new-build download keeps the verified previous build and retries only after a day", async () => {
+  const dir = await temp();
+  let time = Date.parse("2026-02-01T00:00:00Z");
+  try {
+    const deps = { ...mock(), now: () => time };
+    const first = await ensureRuntime({ cacheDir: dir }, deps);
+    time += 86400000;
+    const next = { ...descriptor, id: "c".repeat(24) };
+    const fallback = await ensureRuntime(
+      { cacheDir: dir },
+      {
+        ...deps,
+        discover: async () => next,
+        fetcher: async () => {
+          throw Error("download unavailable");
+        },
+      },
+    );
+    assert.equal(fallback.id, first.id);
+    assert.match(fallback.updateCheckError, /download unavailable/);
+    const hit = await ensureRuntime(
+      { cacheDir: dir },
+      {
+        ...deps,
+        discover: async () => {
+          throw Error("must not retry yet");
+        },
+      },
+    );
+    assert.equal(hit.id, first.id);
+    time += 86400000;
+    const installed = await ensureRuntime(
+      { cacheDir: dir },
+      { ...deps, discover: async () => next },
+    );
+    assert.equal(installed.id, next.id);
+    assert.equal(installed.cacheHit, false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

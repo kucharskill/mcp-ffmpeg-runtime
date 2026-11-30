@@ -181,9 +181,39 @@ async function valid(directory, expected) {
     return null;
   }
 }
+const updateIntervalMs = 24 * 60 * 60 * 1000;
+function matchesDescriptor(descriptor, target, channel) {
+  return (
+    descriptor &&
+    /^[a-f0-9]{24}$/.test(descriptor.id) &&
+    descriptor.target === target &&
+    descriptor.channel === channel
+  );
+}
+async function savePointer(pointer, descriptor) {
+  const temporary = pointer + "." + randomUUID();
+  try {
+    await writeFile(temporary, JSON.stringify(descriptor));
+    await rename(temporary, pointer);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+function cachedResult(cached, descriptor) {
+  return {
+    ...cached,
+    checkedAt: descriptor.checkedAt ?? null,
+    lastCheckAt: descriptor.lastCheckAt ?? null,
+    ...(descriptor.updateCheckError && {
+      updateCheckError: descriptor.updateCheckError,
+    }),
+    cacheHit: true,
+  };
+}
 export async function ensureRuntime(options = {}, dependencies = {}) {
   const config = settings(options),
     target = dependencies.target || variant();
+  const now = dependencies.now || Date.now;
   const root = resolve(config.cacheDir, target);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const release = await lockfile.lock(root, {
@@ -193,81 +223,95 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
   });
   try {
     const pointer = join(root, config.channel + ".json");
-    let descriptor;
+    let previous;
+    try {
+      previous = JSON.parse(await readFile(pointer, "utf8"));
+    } catch {
+      /* Missing or damaged pointer requires an online lookup. */
+    }
+    const previousCached = matchesDescriptor(previous, target, config.channel)
+      ? await valid(join(root, previous.id), previous)
+      : null;
     if (config.offline) {
-      try {
-        descriptor = JSON.parse(await readFile(pointer, "utf8"));
-      } catch {
-        throw new Error("No cached runtime is available offline.");
-      }
-    } else
-      descriptor = await (dependencies.discover || discover)(
+      if (!previous) throw new Error("No cached runtime is available offline.");
+      if (!previousCached)
+        throw new Error("Cached runtime is missing or damaged; rerun online.");
+      return cachedResult(previousCached, previous);
+    }
+    const checked = Date.parse(previous?.lastCheckAt ?? previous?.checkedAt);
+    const age = now() - checked;
+    if (previousCached && age >= 0 && age < updateIntervalMs)
+      return cachedResult(previousCached, previous);
+    try {
+      const discovered = await (dependencies.discover || discover)(
         target,
         config.channel,
         dependencies.fetcher,
       );
-    if (
-      !descriptor ||
-      !/^[a-f0-9]{24}$/.test(descriptor.id) ||
-      descriptor.target !== target ||
-      descriptor.channel !== config.channel
-    )
-      throw new Error("Invalid cached build descriptor.");
-    const directory = join(root, descriptor.id);
-    const cached = await valid(directory, descriptor);
-    if (cached) {
-      if (!config.offline) {
-        const temporary = pointer + "." + randomUUID();
-        await writeFile(temporary, JSON.stringify(descriptor));
-        await rename(temporary, pointer);
+      if (!matchesDescriptor(discovered, target, config.channel))
+        throw new Error("Invalid provider build descriptor.");
+      const checkedAt = new Date(now()).toISOString();
+      const descriptor = { ...discovered, checkedAt, lastCheckAt: checkedAt };
+      const directory = join(root, descriptor.id);
+      const cached =
+        previousCached && previous.id === descriptor.id
+          ? previousCached
+          : await valid(directory, descriptor);
+      if (cached) {
+        await savePointer(pointer, descriptor);
+        return cachedResult(cached, descriptor);
       }
-      return { ...cached, cacheHit: true };
-    }
-    if (config.offline)
-      throw new Error("Cached runtime is missing or damaged; rerun online.");
-    const stage = join(root, ".download-" + randomUUID());
-    await mkdir(stage, { mode: 0o700 });
-    try {
-      for (const [index, archive] of descriptor.archives.entries()) {
-        const file = join(
-          stage,
-          `archive-${index}.` +
-            (archive.name.endsWith(".zip") ? "zip" : "tar.xz"),
-        );
-        await download(archive, file, dependencies.fetcher);
-        await extract(file, stage, target);
-        await rm(file);
-      }
-      const files = {};
-      for (const tool of ["ffmpeg", "ffprobe"]) {
-        const file = join(
-          stage,
-          tool + (target.startsWith("win32") ? ".exe" : ""),
-        );
-        await chmod(file, 0o700);
-        files[tool] = {
-          size: (await lstat(file)).size,
-          sha256: await hashFile(file),
+      const stage = join(root, ".download-" + randomUUID());
+      await mkdir(stage, { mode: 0o700 });
+      try {
+        for (const [index, archive] of descriptor.archives.entries()) {
+          const file = join(
+            stage,
+            `archive-${index}.` +
+              (archive.name.endsWith(".zip") ? "zip" : "tar.xz"),
+          );
+          await download(archive, file, dependencies.fetcher);
+          await extract(file, stage, target);
+          await rm(file);
+        }
+        const files = {};
+        for (const tool of ["ffmpeg", "ffprobe"]) {
+          const file = join(
+            stage,
+            tool + (target.startsWith("win32") ? ".exe" : ""),
+          );
+          await chmod(file, 0o700);
+          files[tool] = {
+            size: (await lstat(file)).size,
+            sha256: await hashFile(file),
+          };
+        }
+        const manifest = {
+          schema: 1,
+          ...descriptor,
+          installedAt: new Date(now()).toISOString(),
+          files,
         };
+        await writeFile(
+          join(stage, "manifest.json"),
+          JSON.stringify(manifest, null, 2),
+        );
+        await rm(directory, { recursive: true, force: true });
+        await rename(stage, directory);
+        await savePointer(pointer, descriptor);
+        return { ...(await valid(directory, descriptor)), cacheHit: false };
+      } finally {
+        await rm(stage, { recursive: true, force: true });
       }
-      const manifest = {
-        schema: 1,
-        ...descriptor,
-        installedAt: new Date().toISOString(),
-        files,
+    } catch (error) {
+      if (!previousCached) throw error;
+      const fallback = {
+        ...previous,
+        lastCheckAt: new Date(now()).toISOString(),
+        updateCheckError: error.message,
       };
-      await writeFile(
-        join(stage, "manifest.json"),
-        JSON.stringify(manifest, null, 2),
-      );
-      await rm(directory, { recursive: true, force: true });
-      await rename(stage, directory);
-      const temporary = pointer + "." + randomUUID();
-      await writeFile(temporary, JSON.stringify(descriptor));
-      await rename(temporary, pointer);
-      return { ...(await valid(directory, descriptor)), cacheHit: false };
-    } finally {
-      await rm(stage, { recursive: true, force: true });
+      await savePointer(pointer, fallback);
+      return cachedResult(previousCached, fallback);
     }
   } finally {
     await release();

@@ -107,11 +107,20 @@ for macOS. Select `--channel snapshot` for development snapshots. "Latest" means
 the newest build available from that provider for the selected platform/channel;
 a provider may lag upstream FFmpeg. Both binaries come from the same build.
 
-Metadata is checked online when resolving downloaded binaries. Unchanged builds
-reuse their cached files after integrity verification. New archives are checked
+With a valid cached runtime, provider metadata is checked at most once every 24
+hours for each platform and channel. The check time is shared on disk across
+processes; cache hits do not extend it. Missing or damaged binaries trigger an
+immediate lookup and repair. Unchanged builds reuse their cached files after
+integrity verification. New archives are checked
 against provider SHA-256 checksums and installed atomically under a lock. Existing
 build directories remain available to running processes. Updates do not require a
 new npm release of this wrapper.
+
+If a provider check or update download fails, a verified existing runtime remains
+usable. The failed attempt is also remembered for 24 hours to avoid repeated
+requests during outages or rate limiting. The JavaScript result exposes
+`updateCheckError`, `checkedAt`, and `lastCheckAt`. Without a valid cached runtime,
+the operation reports the provider/download error.
 
 `env-paths('ffmpeg-runtime')` supplies the platform cache directory:
 
