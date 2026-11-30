@@ -1,6 +1,6 @@
 {
   "name": "mcp-ffmpeg-runtime",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "Current cached FFmpeg and FFprobe builds with a CLI, JavaScript API, and MCP server.",
   "type": "module",
   "license": "MIT",
