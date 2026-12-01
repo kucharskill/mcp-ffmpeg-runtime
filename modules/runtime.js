@@ -17,7 +17,7 @@ import { Transform, Readable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import yauzl from "yauzl";
-import lockfile from "proper-lockfile";
+import { lock } from "./cache-lock.js";
 import { settings, variant } from "./settings.js";
 import { discover, buildVersion } from "./catalog.js";
 const execute = promisify(execFile);
@@ -26,9 +26,9 @@ const hashFile = async (file) => {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 };
-export async function download(archive, file, fetcher = fetch) {
+export async function download(archive, file, fetcher = fetch, signal) {
   const response = await fetcher(archive.url, {
-    signal: AbortSignal.timeout(600000),
+    signal: AbortSignal.any([AbortSignal.timeout(600000), ...(signal ? [signal] : [])]),
   });
   if (!response.ok || !response.body)
     throw new Error(`Binary download failed (${response.status}).`);
@@ -45,6 +45,7 @@ export async function download(archive, file, fetcher = fetch) {
       },
     }),
     createWriteStream(file, { flags: "wx", mode: 0o600 }),
+    { signal },
   );
   if (hash.digest("hex") !== archive.sha256)
     throw new Error("Downloaded archive SHA-256 mismatch.");
@@ -59,7 +60,8 @@ function safeName(name) {
     throw new Error("Unsafe archive entry.");
   return name;
 }
-export async function extract(archive, directory, target) {
+export async function extract(archive, directory, target, signal) {
+  signal?.throwIfAborted();
   const names = ["ffmpeg", "ffprobe"].map(
     (n) => n + (target.startsWith("win32") ? ".exe" : ""),
   );
@@ -110,6 +112,7 @@ export async function extract(archive, directory, target) {
     const { stdout } = await execute("tar", ["-tf", archive], {
       maxBuffer: 4 * 1024 ** 2,
       windowsHide: true,
+      signal,
     });
     const entries = stdout
       .trim()
@@ -132,7 +135,7 @@ export async function extract(archive, directory, target) {
         "--",
         ...entries,
       ],
-      { windowsHide: true },
+      { windowsHide: true, signal },
     );
     for (const entry of entries) {
       const file = join(unpack, entry);
@@ -215,13 +218,10 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
   const config = settings(options),
     target = dependencies.target || variant();
   const now = dependencies.now || Date.now;
+  options.signal?.throwIfAborted();
   const root = resolve(config.cacheDir, target);
   await mkdir(root, { recursive: true, mode: 0o700 });
-  const release = await lockfile.lock(root, {
-    realpath: false,
-    stale: 120000,
-    retries: { retries: 240, minTimeout: 250, maxTimeout: 1000 },
-  });
+  const release = await lock(root, options.signal);
   try {
     const preference = config.preferredRuntime;
     const selector = ["latest", "cached", "local"].includes(preference)
@@ -303,7 +303,7 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
         config.channel,
         dependencies.fetcher,
         selector,
-        { cacheDir: config.cacheDir },
+        { cacheDir: config.cacheDir, signal: options.signal },
       );
       if (
         !matchesDescriptor(discovered, target, config.channel) ||
@@ -330,10 +330,11 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
             `archive-${index}.` +
               (archive.name.endsWith(".zip") ? "zip" : "tar.xz"),
           );
-          await download(archive, file, dependencies.fetcher);
-          await extract(file, stage, target);
+          await download(archive, file, dependencies.fetcher, options.signal);
+          await extract(file, stage, target, options.signal);
           await rm(file);
         }
+        options.signal?.throwIfAborted();
         const files = {};
         for (const tool of ["ffmpeg", "ffprobe"]) {
           const file = join(
@@ -364,6 +365,7 @@ export async function ensureRuntime(options = {}, dependencies = {}) {
         await rm(stage, { recursive: true, force: true });
       }
     } catch (error) {
+      options.signal?.throwIfAborted();
       if (!previousCached) throw error;
       const fallback = {
         ...previous,

@@ -178,12 +178,12 @@ export const tools = {
       ),
   },
 };
-export async function executeTool(name, arguments_) {
+export async function executeTool(name, arguments_, options = {}) {
   if (!Object.hasOwn(tools, name)) throw new Error("Unknown tool: " + name);
   const tool = tools[name];
   const signal = AbortSignal.any([
     AbortSignal.timeout(86400000),
-    shutdown.signal,
+    ...(options.signal ? [options.signal] : []),
   ]);
   try {
     const value = await tool.execute(tool.schema.parse(arguments_ ?? {}), {
@@ -210,8 +210,6 @@ export async function executeTool(name, arguments_) {
     };
   }
 }
-const shutdown = new AbortController();
-process.once("SIGTERM", () => shutdown.abort());
 export async function getToolManifest() {
   const { name, version } = JSON.parse(
     await readFile(new URL("../package.json", import.meta.url), "utf8"),

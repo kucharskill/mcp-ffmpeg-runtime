@@ -17,6 +17,7 @@ import { ensureRuntime } from "../modules/runtime.js";
 import { resolveBinary } from "../modules/index.js";
 import { discover, checksum } from "../modules/catalog.js";
 import { variant } from "../modules/settings.js";
+import { lock } from "../modules/cache-lock.js";
 const temp = async () => {
   await mkdir(".tmp", { recursive: true });
   return mkdtemp(resolve(".tmp", "test-"));
@@ -43,6 +44,28 @@ const mock = () => ({
   target: "win32-x64",
   discover: async () => descriptor,
   fetcher: async () => new Response(data),
+});
+
+test("cancellation interrupts cache lock waits and downloads, releasing locks without recording a failed update", async () => {
+  const dir = await temp();
+  try {
+    const release = await lock(dir);
+    const controller = new AbortController();
+    const waiting = assert.rejects(lock(dir, controller.signal), /abort/i);
+    controller.abort();
+    await waiting;
+    await release();
+    const downloading = new AbortController();
+    await assert.rejects(ensureRuntime({ cacheDir: dir, signal: downloading.signal }, {
+      ...mock(),
+      fetcher: async (_url, {signal}) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+        downloading.abort();
+      }),
+    }), /abort/i);
+    await assert.rejects(readFile(join(dir,"win32-x64","release.json")), {code:"ENOENT"});
+    assert.equal((await ensureRuntime({cacheDir:dir}, mock())).id,descriptor.id);
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });
 test("cache downloads once under concurrency, verifies hashes, reuses offline and repairs corruption", async () => {
   const dir = await temp();

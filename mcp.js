@@ -6,15 +6,10 @@ import {
   serveStdio,
   StdioServerTransport,
 } from "@modelcontextprotocol/server/stdio";
-import { runCli, resolveCliLaunch } from "./modules/cli-process.js";
-import { createDiscoveryCache } from "./modules/discovery-cache.js";
+import { getToolManifest, executeTool } from "./modules/tools.js";
 
-const launch = resolveCliLaunch();
-const discovery = createDiscoveryCache(launch, () =>
-  runCli("--tool-manifest", undefined, { launch }),
-);
+const { protocol, serverInfo, ...catalog } = await getToolManifest();
 let era;
-let invalidation = Promise.resolve();
 class LocalTransport extends StdioServerTransport {
   async start() {
     const dispatch = this.onmessage;
@@ -34,49 +29,24 @@ class LocalTransport extends StdioServerTransport {
         );
         return;
       }
-      if (
-        message.method === "notifications/tools/list_changed" &&
-        message.id === undefined
-      ) {
-        invalidation = discovery.invalidate();
-        return;
-      }
       dispatch?.(message, extra);
     };
     return super.start();
   }
 }
 
-async function createServer(context) {
+function createServer(context) {
   era = context.era;
-  await invalidation;
-  let manifest = await discovery.get();
-  const server = new Server(manifest.serverInfo, {
-    instructions: manifest.serverInfo.description,
-    capabilities: { tools: { listChanged: true } },
+  const server = new Server(serverInfo, {
+    instructions: serverInfo.description,
+    capabilities: { tools: {} },
   });
-  server.setRequestHandler("tools/list", async () => {
-    await invalidation;
-    const latest = await discovery.get();
-    const changed =
-      JSON.stringify(latest.tools) !== JSON.stringify(manifest.tools);
-    manifest = latest;
-    if (changed) {
-      await discovery.invalidate();
-      await server.sendToolListChanged();
-    }
-    const { protocol, serverInfo, ...result } = manifest;
-    return result;
-  });
+  server.setRequestHandler("tools/list", async () => catalog);
   server.setRequestHandler("tools/call", async ({ params }, context) => {
     try {
-      return await runCli(
-        "--execute-tool",
-        {
-          protocol: 1,
-          name: params.name,
-          arguments: params.arguments ?? {},
-        },
+      return await executeTool(
+        params.name,
+        params.arguments ?? {},
         { signal: context?.mcpReq.signal },
       );
     } catch (error) {
@@ -91,4 +61,10 @@ async function createServer(context) {
   return server;
 }
 
-serveStdio(createServer, { transport: new LocalTransport() });
+const handle = serveStdio(createServer, { transport: new LocalTransport() });
+const stop = () => handle.close().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+process.once("SIGINT", stop);
+process.once("SIGTERM", stop);

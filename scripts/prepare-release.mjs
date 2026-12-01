@@ -25,9 +25,8 @@ const expected = [
   "LICENSE",
   "README.md",
   ...[
-    "modules/cli-process.js",
     "modules/cli-protocol.js",
-    "modules/discovery-cache.js",
+    "modules/cache-lock.js",
     "modules/index.js",
     "modules/native.js",
     "modules/catalog.js",

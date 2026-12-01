@@ -1,6 +1,6 @@
 import { executeTool } from "./tools.js";
 
-export async function serveExecution() {
+export async function serveExecution(options) {
   try {
     let input = "";
     process.stdin.setEncoding("utf8");
@@ -11,7 +11,7 @@ export async function serveExecution() {
     }
     const request = JSON.parse(input);
     if (request.protocol !== 1) throw new Error("Unsupported worker protocol.");
-    const result = await executeTool(request.name, request.arguments);
+    const result = await executeTool(request.name, request.arguments, options);
     process.stdout.write(JSON.stringify(result) + "\n");
   } catch (error) {
     process.stdout.write(

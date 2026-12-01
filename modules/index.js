@@ -12,6 +12,7 @@ export async function resolveBinary(tool, options = {}, dependencies = {}) {
   if (!["ffmpeg", "ffprobe"].includes(tool))
     throw new Error("Expected ffmpeg or ffprobe.");
   const config = settings(options);
+  options.signal?.throwIfAborted();
   if (config.preferredRuntime === "local") {
     const found = await (dependencies.which || which)(tool, {
       nothrow: true,
@@ -25,7 +26,7 @@ export async function resolveBinary(tool, options = {}, dependencies = {}) {
         return { command, source: "local" };
     }
   }
-  const runtime = await (dependencies.ensureRuntime || ensureRuntime)(config);
+  const runtime = await (dependencies.ensureRuntime || ensureRuntime)({ ...config, signal: options.signal });
   return { command: runtime[tool + "Path"], source: "cache", runtime };
 }
 export async function run(tool, args, options = {}) {
@@ -35,7 +36,7 @@ export async function run(tool, args, options = {}) {
   )
     throw new Error("Arguments must be an array of strings without NUL.");
   const { signal, timeoutSeconds = 3600, ...runtimeOptions } = options;
-  const resolved = await resolveBinary(tool, runtimeOptions);
+  const resolved = await resolveBinary(tool, { ...runtimeOptions, signal });
   try {
     const result = await execute(resolved.command, args, {
       signal,

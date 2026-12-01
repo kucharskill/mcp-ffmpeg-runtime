@@ -2,6 +2,10 @@
 import { readFile } from "node:fs/promises";
 import { settings, passthrough } from "./modules/index.js";
 const argv = process.argv.slice(2);
+const shutdown = new AbortController();
+const stop = () => shutdown.abort();
+process.once("SIGINT", stop);
+process.once("SIGTERM", stop);
 try {
   while (
     argv[0]?.startsWith("--") &&
@@ -32,7 +36,7 @@ try {
     console.log(JSON.stringify(await getToolManifest()));
   } else if (command === "--execute-tool") {
     const { serveExecution } = await import("./modules/cli-protocol.js");
-    await serveExecution();
+    await serveExecution({ signal: shutdown.signal });
   } else if (command === "--version")
     console.log(
       JSON.parse(
@@ -41,7 +45,7 @@ try {
     );
   else if (command === "runtime" && argv[0] === "info") {
     const { executeTool } = await import("./modules/tools.js");
-    const result = await executeTool("runtime_info", {});
+    const result = await executeTool("runtime_info", {}, { signal: shutdown.signal });
     console.log(JSON.stringify(result.structuredContent ?? result));
     if (result.isError) process.exitCode = 1;
   } else if (command === "--help")
@@ -70,4 +74,7 @@ Only preferred runtime local searches PATH. CLI native arguments are never parse
 } catch (error) {
   console.error(error.message);
   process.exitCode = error.exitCode ?? 1;
+} finally {
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
 }

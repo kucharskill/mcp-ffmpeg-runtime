@@ -1,15 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import lockfile from "proper-lockfile";
+import { lock } from "./cache-lock.js";
 import semver from "semver";
 import { settings } from "./settings.js";
 const day = 86400000;
 const github = "https://github.com/FFmpeg-Builds/FFmpeg-Builds";
 const mac = "https://ffmpeg.martin-riedl.de";
-export async function request(url, fetcher = fetch) {
+export async function request(url, fetcher = fetch, signal) {
   const response = await fetcher(url, {
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
     headers: { "User-Agent": "mcp-ffmpeg-runtime" },
   });
   if (!response.ok)
@@ -50,7 +50,7 @@ function links(html) {
     ),
   ];
 }
-async function githubBuilds(target, channel, fetcher) {
+async function githubBuilds(target, channel, fetcher, signal) {
   const [platform, arch] = target.split("-");
   const machine =
     (platform === "win32" ? "win" : "linux") +
@@ -65,7 +65,7 @@ async function githubBuilds(target, channel, fetcher) {
     if (page > 100)
       throw new Error("Provider catalog exceeds pagination limit.");
     const html = await (
-      await request(`${github}/releases?page=${page}`, fetcher)
+      await request(`${github}/releases?page=${page}`, fetcher, signal)
     ).text();
     for (const href of links(html)) {
       const url = new URL(href, github);
@@ -112,10 +112,10 @@ async function githubBuilds(target, channel, fetcher) {
   }
   return [...builds.values()];
 }
-async function macBuilds(target, channel, fetcher) {
+async function macBuilds(target, channel, fetcher, signal) {
   const arch = target.endsWith("-x64") ? "amd64" : "arm64";
   const html = await (
-    await request(`${mac}/info/history/macos/${arch}/${channel}`, fetcher)
+    await request(`${mac}/info/history/macos/${arch}/${channel}`, fetcher, signal)
   ).text();
   const builds = [];
   for (const href of links(html)) {
@@ -159,14 +159,11 @@ export async function getBuilds(options = {}, dependencies = {}) {
   if (!/^(?:win32|darwin|linux)-(?:x64|arm64)$/.test(target))
     throw new Error("Catalog requires a supported platform target.");
   const root = resolve(config.cacheDir, "catalog");
+  options.signal?.throwIfAborted();
   await mkdir(root, { recursive: true, mode: 0o700 });
   const pointer = join(root, `${target}-${config.channel}.json`),
     now = dependencies.now || Date.now;
-  const unlock = await lockfile.lock(root, {
-    realpath: false,
-    stale: 120000,
-    retries: { retries: 240, minTimeout: 250, maxTimeout: 1000 },
-  });
+  const unlock = await lock(root, options.signal);
   try {
     let previous;
     try {
@@ -198,7 +195,7 @@ export async function getBuilds(options = {}, dependencies = {}) {
     try {
       const builds = await (
         target.startsWith("darwin") ? macBuilds : githubBuilds
-      )(target, config.channel, dependencies.fetcher);
+      )(target, config.channel, dependencies.fetcher, options.signal);
       if (!builds.length)
         throw new Error(
           "Provider catalog contains no builds for " + target + ".",
@@ -212,6 +209,7 @@ export async function getBuilds(options = {}, dependencies = {}) {
       });
       return builds;
     } catch (error) {
+      options.signal?.throwIfAborted();
       if (!previous) throw error;
       await save({
         ...previous,
@@ -260,7 +258,7 @@ export async function discover(
     if (!sums.has(archive.checksumUrl))
       sums.set(
         archive.checksumUrl,
-        await (await request(archive.checksumUrl, fetcher)).text(),
+        await (await request(archive.checksumUrl, fetcher, options.signal)).text(),
       );
     archives.push({
       ...archive,
