@@ -20,6 +20,7 @@ import yauzl from "yauzl";
 import { lock } from "./cache-lock.js";
 import { settings, variant } from "./settings.js";
 import { discover, buildVersion } from "./catalog.js";
+import { fetchResponse } from "./http.js";
 const execute = promisify(execFile);
 const hashFile = async (file) => {
   const hash = createHash("sha256");
@@ -27,9 +28,7 @@ const hashFile = async (file) => {
   return hash.digest("hex");
 };
 export async function download(archive, file, fetcher = fetch, signal) {
-  const response = await fetcher(archive.url, {
-    signal: AbortSignal.any([AbortSignal.timeout(600000), ...(signal ? [signal] : [])]),
-  });
+  const response = await fetchResponse(archive.url, fetcher, signal, 600000);
   if (!response.ok || !response.body)
     throw new Error(`Binary download failed (${response.status}).`);
   let size = 0;

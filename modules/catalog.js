@@ -4,14 +4,12 @@ import { resolve, join } from "node:path";
 import { lock } from "./cache-lock.js";
 import semver from "semver";
 import { settings } from "./settings.js";
+import { fetchResponse } from "./http.js";
 const day = 86400000;
 const github = "https://github.com/FFmpeg-Builds/FFmpeg-Builds";
 const mac = "https://ffmpeg.martin-riedl.de";
 export async function request(url, fetcher = fetch, signal) {
-  const response = await fetcher(url, {
-    signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
-    headers: { "User-Agent": "mcp-ffmpeg-runtime" },
-  });
+  const response = await fetchResponse(url, fetcher, signal);
   if (!response.ok)
     throw new Error(`Download metadata failed (${response.status}): ${url}`);
   return response;

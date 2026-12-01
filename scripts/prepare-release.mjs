@@ -27,6 +27,7 @@ const expected = [
   ...[
     "modules/cli-protocol.js",
     "modules/cache-lock.js",
+    "modules/http.js",
     "modules/index.js",
     "modules/native.js",
     "modules/catalog.js",
