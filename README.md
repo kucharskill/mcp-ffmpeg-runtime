@@ -72,7 +72,9 @@ npx -y --prefer-online mcp-ffmpeg-runtime@latest --preferred-runtime "9.1" ffmpe
 ```
 
 > [!TIP]
-> Run this server through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy) to limit duplicate and orphaned stdio processes. When the proxy starts a new backend with `npx -y --prefer-online mcp-ffmpeg-runtime@latest`, npm checks for the current package version. Each running backend uses one installed version until its next start.
+> To limit the impact of duplicate and orphaned MCP processes in applications such as Codex, Claude Code, etc., we recommend running this server through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
+
+When mcpLazyProxy starts a new backend with `npx -y --prefer-online` and an `@latest` package reference, npm checks the current version. A running backend uses its installed version until its next start.
 
 CLI and MCP use the same tool definitions and functions from the installed package.
 The MCP server executes tools directly; package updates are checked at launch by
