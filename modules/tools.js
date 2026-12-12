@@ -226,7 +226,7 @@ export async function getToolManifest() {
     tools: Object.entries(tools).map(([name, tool]) => ({
       name,
       description: tool.description,
-      inputSchema: z.toJSONSchema(tool.schema, { target: "draft-7" }),
+      inputSchema: z.toJSONSchema(tool.schema, { target: "draft-7", io: "input" }),
       annotations: {
         readOnlyHint: ["ffprobe", "probe_media"].includes(name),
         destructiveHint: !["ffprobe", "probe_media", "runtime_info"].includes(

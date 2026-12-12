@@ -31,9 +31,12 @@ test("SDK discovery and operations share CLI definitions and one version without
   const binary = join(dir, process.platform === "win32" ? "ffprobe.exe" : "ffprobe");
   await copyFile(process.execPath, binary);
   await chmod(binary, 0o700);
+  const encoder = join(dir, process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
+  await copyFile(process.execPath, encoder);
+  await chmod(encoder, 0o700);
   const native = join(dir, "native.cjs"), guard = join(dir, "guard.mjs");
   await writeFile(native, `const fs=require('node:fs');const args=process.argv.slice(2);if(args[0]==='--fixture-wait'){fs.writeFileSync(args[1],JSON.stringify({pid:process.pid,parent:process.ppid}));setInterval(()=>{},1000);}else console.log(JSON.stringify({args,parent:process.ppid}));`);
-  await writeFile(guard, `import cp from 'node:child_process';import{promisify}from'node:util';import{syncBuiltinESMExports}from'node:module';const original=cp.execFile;cp.execFile=(command,args,options,callback)=>{if(!/(?:^|[/\\\\])ffprobe(?:\\.exe)?$/i.test(command))throw Error('Nested subprocess forbidden: '+command);return original(process.execPath,[${JSON.stringify(native)},...args],options,callback);};cp.execFile[promisify.custom]=(command,args,options)=>new Promise((resolve,reject)=>cp.execFile(command,args,options,(error,stdout,stderr)=>error?reject(error):resolve({stdout,stderr})));cp.spawn=cp.execFileSync=()=>{throw Error('Nested subprocess forbidden');};globalThis.fetch=()=>{throw Error('Network forbidden');};syncBuiltinESMExports();`);
+  await writeFile(guard, `import cp from 'node:child_process';import{promisify}from'node:util';import{syncBuiltinESMExports}from'node:module';const original=cp.execFile;cp.execFile=(command,args,options,callback)=>{if(!/(?:^|[/\\\\])ff(?:mpeg|probe)(?:\\.exe)?$/i.test(command))throw Error('Nested subprocess forbidden: '+command);return original(process.execPath,[${JSON.stringify(native)},...args],options,callback);};cp.execFile[promisify.custom]=(command,args,options)=>new Promise((resolve,reject)=>cp.execFile(command,args,options,(error,stdout,stderr)=>error?reject(error):resolve({stdout,stderr})));cp.spawn=cp.execFileSync=()=>{throw Error('Nested subprocess forbidden');};globalThis.fetch=()=>{throw Error('Network forbidden');};syncBuiltinESMExports();`);
   const env = { ...process.env, PATH: dir, FFMPEG_PREFERRED_RUNTIME: "local", FFMPEG_OFFLINE: "true", NODE_OPTIONS: `--import=${pathToFileURL(guard).href}` };
   const cli = resolve("cli.js");
   const manifest = JSON.parse(execFileSync(process.execPath, [cli, "--tool-manifest"], {env, encoding:"utf8"}));
@@ -49,6 +52,29 @@ test("SDK discovery and operations share CLI definitions and one version without
     assert.equal(result.isError, undefined, JSON.stringify(result));
     assert.equal(JSON.parse(result.structuredContent.stdout).parent, transport.pid);
     assert.deepEqual(JSON.parse(result.structuredContent.stdout).args, JSON.parse(cliResult.structuredContent.stdout).args);
+    for (const [name, extra] of [
+      ["extract_audio", {}],
+      ["convert_media", {}],
+      ["trim_media", {startSeconds:0,durationSeconds:1}],
+      ["extract_frame", {timeSeconds:0}],
+    ]) {
+      const input={file:"input.mp4",output:"output.mp4",...extra};
+      const listed=manifest.tools.find(tool=>tool.name===name).inputSchema;
+      for (const field of ["overwrite", "codec", "streamCopy"])
+        assert.ok(!listed.required.includes(field),`${name}.${field}`);
+      const value=await client.callTool({name,arguments:input});
+      assert.equal(value.isError,undefined,JSON.stringify(value));
+      const nativeArgs=JSON.parse(value.structuredContent.stdout).args;
+      assert.ok(nativeArgs.includes("-n"),name);
+      assert.ok(!nativeArgs.includes("-y"),name);
+      if(name==="extract_audio")assert.equal(nativeArgs[nativeArgs.indexOf("-c:a")+1],"copy");
+      if(name==="trim_media")assert.ok(!nativeArgs.includes("-c"));
+      const worker=JSON.parse(execFileSync(process.execPath,[cli,"--execute-tool"],{env,encoding:"utf8",input:JSON.stringify({protocol:1,name,arguments:input})}));
+      assert.equal(worker.isError,undefined,JSON.stringify(worker));
+      assert.deepEqual(JSON.parse(worker.structuredContent.stdout).args,nativeArgs);
+    }
+    const invalid=await client.callTool({name:"extract_audio",arguments:{file:"input.mp4",output:"output.m4a",overwrite:"false"}});
+    assert.equal(invalid.isError,true);
     const marker=join(dir,"cancelled.json"), controller=new AbortController();
     const cancelled=assert.rejects(client.callTool({name:"ffprobe",arguments:{args:["--fixture-wait",marker]}},{signal:controller.signal}));
     const child=await started(marker);
