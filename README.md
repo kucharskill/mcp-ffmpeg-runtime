@@ -1,8 +1,14 @@
 # FFmpeg Runtime
 
-Run current FFmpeg and FFprobe builds without installing them globally. Use native
-commands from a terminal, call the JavaScript API, or connect an MCP client for
-media inspection, conversion, audio extraction, trimming, and screenshots.
+Run FFmpeg and FFprobe to inspect media, convert audio and video, and extract
+audio or screenshots without installing the programs globally.
+
+```sh
+npx -y --prefer-online mcp-ffmpeg-runtime@latest ffmpeg -version
+```
+
+If needed, the command downloads a compatible build, then prints a version line
+beginning with `ffmpeg version`.
 
 Requires Node.js 22.18+ and npm. Windows, macOS, and glibc Linux are supported on
 x64 and arm64. Linux archive extraction also requires `tar` with XZ support.
@@ -128,45 +134,39 @@ resolves the selected archives to SHA-256 values before any download. Runtime op
 `stderr`. `ensureRuntime` explicitly installs or validates a downloaded pair;
 use `resolveBinary` to apply the local preference for a particular program.
 
-## Builds and cache
+## Builds and updates
 
-One catalog module reads public paginated build histories. The default `release`
-channel selects the highest published release version
-by [FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) on Windows/Linux and the
-latest release build on [Martin Riedl's server](https://ffmpeg.martin-riedl.de/)
-for macOS. Two-component FFmpeg release labels such as `9.1` are normalized to
-`9.1.0` for npm semver matching. Builds can include provider commits after that
-release; use a build ID to select a specific provider build. History retention varies by provider.
-Select `--channel snapshot` for development snapshots. "Latest" means
-the newest build available from that provider for the selected platform/channel;
-a provider may lag upstream FFmpeg. Both binaries come from the same build.
+The first media operation downloads FFmpeg and FFprobe unless a selected local
+or cached runtime is available. Package installation, wrapper help, and MCP
+discovery do not download binaries. Downloaded builds are verified against the
+provider's SHA-256 checksums.
 
-With a valid cached runtime, provider metadata is checked at most once every 24
-hours for each platform and channel. The check time is shared on disk across
-processes; cache hits do not extend it. Missing or damaged binaries trigger an
-immediate lookup and repair. Unchanged builds reuse their cached files after
-integrity verification. New archives are checked
-against provider SHA-256 checksums and installed atomically under a lock. Existing
-build directories remain available to running processes. Updates do not require a
-new npm release of this wrapper.
+The default `release` channel uses numbered builds from
+[FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) on Windows/Linux and
+[Martin Riedl](https://ffmpeg.martin-riedl.de/) on macOS. Use
+`--channel snapshot` for development builds. Both programs come from the same
+build; provider releases may lag upstream FFmpeg.
 
-If a provider check or update download fails, a verified existing runtime remains
-usable. The failed attempt is also remembered for 24 hours to avoid repeated
-requests during outages or rate limiting. The JavaScript result exposes
-`updateCheckError`, `checkedAt`, and `lastCheckAt`. Without a valid cached runtime,
-the operation reports the provider/download error.
+With a valid cached runtime, update checks happen at most once every 24 hours
+across processes. If a check or download fails, an existing verified build remains
+usable and the next attempt waits 24 hours. Missing or damaged binaries trigger
+a new lookup. Use `--offline` to require an existing valid cache without network
+access for runtime binaries. npx may still contact npm; use an already installed
+package for a fully offline run. `cached` and `local` preferences may download on
+a miss.
 
-`env-paths('ffmpeg-runtime')` supplies the platform cache directory:
+Version selection follows npm semver ranges. A label such as `9.1` is normalized
+to `9.1.0`; provider builds can include later commits on that release branch.
+Use a build ID for a specific provider build. Available history varies by provider.
+
+The runtime cache is separate from npm's package cache. Its default location is:
 
 - Windows: `%LOCALAPPDATA%/ffmpeg-runtime-nodejs/Cache`
 - macOS: `~/Library/Caches/ffmpeg-runtime-nodejs`
 - Linux: `$XDG_CACHE_HOME/ffmpeg-runtime-nodejs` or `~/.cache/ffmpeg-runtime-nodejs`
 
-The npm/npx cache holds this package; the runtime cache separately holds downloaded
-binaries. No install script downloads them. Use `--offline` to use an existing
-validated runtime without any release check. Offline mode fails clearly if no
-valid cached build is available. If `--preferred-runtime local` finds a native binary, no
-provider request or binary download occurs.
+Override it with `--cache-dir PATH` or `FFMPEG_CACHE_DIR`. Binary updates take effect
+when the runtime is next resolved, without requiring a new wrapper release.
 
 | Environment variable       | Default        | CLI equivalent                |
 | -------------------------- | -------------- | ----------------------------- |
